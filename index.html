@@ -1,0 +1,1243 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>حرب الغرفة AR | AR Room Battle</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Three.js for 3D Tactical Weapon & Muzzle Flash -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- Google Font: Cairo & Tajawal for crisp Arabic tactical HUD -->
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@600;700;900&display=swap" rel="stylesheet">
+    
+    <style>
+        * {
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: manipulation;
+        }
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #090d16;
+            font-family: 'Cairo', sans-serif;
+            color: #ffffff;
+        }
+        /* Camera Feed & Fallback Grid */
+        #camera-feed {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            object-fit: cover;
+            z-index: 1;
+        }
+        #fallback-arena {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            background: radial-gradient(circle at center, #132238 0%, #060911 100%);
+            background-image: 
+                linear-gradient(rgba(0, 240, 255, 0.08) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(0, 240, 255, 0.08) 1px, transparent 1px);
+            background-size: 40px 40px;
+            z-index: 1;
+            display: none;
+        }
+        /* Three.js Weapon Overlay Canvas */
+        #weapon-canvas {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            pointer-events: none;
+            z-index: 10;
+        }
+        /* Tactical HUD Layer */
+        #hud-layer {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 20;
+            pointer-events: none;
+        }
+        .interactive {
+            pointer-events: auto;
+        }
+        /* Crosshair Animations */
+        .crosshair-ring {
+            transition: transform 0.08s ease-out, border-color 0.1s;
+        }
+        .crosshair-locked {
+            border-color: #ef4444 !important;
+            transform: scale(1.25);
+            box-shadow: 0 0 20px rgba(239, 68, 68, 0.8);
+        }
+        /* Damage Red Vignette */
+        @keyframes damageFlash {
+            0% { box-shadow: inset 0 0 90px 40px rgba(239, 68, 68, 0.85); }
+            100% { box-shadow: inset 0 0 0px 0px rgba(239, 68, 68, 0); }
+        }
+        .damage-vignette {
+            animation: damageFlash 0.45s ease-out;
+        }
+        /* Hit Marker Pop */
+        @keyframes hitPop {
+            0% { transform: scale(0.5) rotate(45deg); opacity: 1; }
+            50% { transform: scale(1.3) rotate(45deg); opacity: 1; }
+            100% { transform: scale(1) rotate(45deg); opacity: 0; }
+        }
+        .hit-marker-active {
+            animation: hitPop 0.3s ease-out forwards;
+        }
+        /* Glassmorphism Tactical Panels */
+        .tactical-panel {
+            background: rgba(10, 16, 28, 0.82);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(56, 189, 248, 0.35);
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+        }
+        .neon-btn {
+            background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%);
+            border: 1px solid #38bdf8;
+            box-shadow: 0 0 15px rgba(56, 189, 248, 0.4);
+            transition: all 0.15s ease;
+        }
+        .neon-btn:active {
+            transform: scale(0.95);
+        }
+        .fire-btn {
+            background: radial-gradient(circle, rgba(239,68,68,0.9) 0%, rgba(153,27,27,0.95) 100%);
+            border: 3px solid #fca5a5;
+            box-shadow: 0 0 25px rgba(239, 68, 68, 0.65);
+        }
+        .fire-btn:active {
+            transform: scale(0.9);
+            box-shadow: 0 0 40px rgba(239, 68, 68, 1);
+        }
+    </style>
+</head>
+<body>
+
+    <!-- 1. Live Rear Camera Video Feed -->
+    <video id="camera-feed" autoplay playsinline muted></video>
+    
+    <!-- Fallback Tactical AR Grid (if camera blocked or on PC) -->
+    <div id="fallback-arena">
+        <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-center opacity-30 pointer-events-none">
+            <div class="text-xs tracking-widest text-cyan-400">وضع المحاكاة التكتيكي (بدون كاميرا)</div>
+            <div class="text-[10px] text-slate-400 mt-1">حرك الجوال أو اسحب الشاشة للتصويب</div>
+        </div>
+    </div>
+
+    <!-- 2. Three.js 3D Weapon Canvas -->
+    <canvas id="weapon-canvas"></canvas>
+
+    <!-- 3. Screen Vignette & Floating Alerts -->
+    <div id="screen-fx" class="fixed inset-0 pointer-events-none z-15"></div>
+
+    <!-- 4. Custom Toast / Message Banner (No alert() used!) -->
+    <div id="toast-box" class="fixed top-4 left-1/2 -translate-x-1/2 z-50 hidden transition-all duration-300">
+        <div class="tactical-panel px-5 py-2.5 rounded-full border-cyan-400 text-sm font-bold text-cyan-200 flex items-center gap-2 shadow-lg">
+            <span class="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-ping"></span>
+            <span id="toast-msg">رسالة النظام</span>
+        </div>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- SCREEN 1: LOBBY (CREATE / JOIN ROOM)       -->
+    <!-- ========================================== -->
+    <div id="screen-lobby" class="fixed inset-0 z-30 flex flex-col items-center justify-center p-5 bg-slate-950/85 backdrop-blur-md">
+        <div class="w-full max-w-md tactical-panel rounded-3xl p-6 text-center">
+            <!-- Header Badge -->
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 text-xs font-bold mb-3">
+                <span>🎯 واقع معزز جماعي</span>
+                <span>•</span>
+                <span>نفس الغرفة</span>
+            </div>
+            
+            <h1 class="text-3xl font-black tracking-tight text-white mb-1">حرب الغرفة <span class="text-cyan-400">AR</span></h1>
+            <p class="text-slate-300 text-xs mb-6 leading-relaxed">
+                افتح اللعبة على جوالك وجوال خويك في نفس الغرفة، وجهوا الكاميرا على بعض وابدأوا التحدي!
+            </p>
+
+            <!-- Player Name Input -->
+            <div class="mb-5 text-right">
+                <label class="block text-xs font-bold text-cyan-300 mb-1.5 mr-1">اسم المقاتل:</label>
+                <input id="input-name" type="text" maxlength="12" placeholder="مثال: أبو فهد" 
+                    class="w-full bg-slate-900/90 border border-slate-700 focus:border-cyan-400 rounded-xl px-4 py-3 text-white font-bold outline-none text-center text-lg">
+            </div>
+
+            <!-- Create Room Button -->
+            <button id="btn-create-room" class="w-full neon-btn py-3.5 rounded-2xl font-black text-lg text-white mb-4 flex items-center justify-center gap-2 shadow-lg">
+                <span>إنشاء غرفة جديدة</span>
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4"/></svg>
+            </button>
+
+            <div class="relative flex py-2 items-center mb-4">
+                <div class="flex-grow border-t border-slate-700"></div>
+                <span class="flex-shrink mx-3 text-slate-400 text-xs font-bold">أو انضم لغرفة خويك</span>
+                <div class="flex-grow border-t border-slate-700"></div>
+            </div>
+
+            <!-- Join Room Section -->
+            <div class="flex gap-2">
+                <input id="input-room-code" type="number" inputmode="numeric" placeholder="رمز الغرفة (4 أرقام)" 
+                    class="w-2/3 bg-slate-900/90 border border-slate-700 focus:border-amber-400 rounded-xl px-3 py-3 text-amber-300 font-black outline-none text-center text-lg tracking-widest">
+                <button id="btn-join-room" class="w-1/3 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 font-black rounded-xl py-3 text-base transition shadow-lg">
+                    دخول
+                </button>
+            </div>
+
+            <!-- Permissions Notice -->
+            <div class="mt-5 pt-4 border-t border-slate-800/80 text-[11px] text-slate-400 flex items-center justify-center gap-4">
+                <span>📷 يتطلب الكاميرا</span>
+                <span>🧭 حساس الحركة</span>
+                <span>🔊 الصوت</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- SCREEN 2: WAITING & AIM CALIBRATION        -->
+    <!-- ========================================== -->
+    <div id="screen-calibration" class="fixed inset-0 z-30 hidden flex-col items-center justify-between p-5 bg-slate-950/60 backdrop-blur-sm">
+        <!-- Top Room Code Banner -->
+        <div class="w-full max-w-md tactical-panel rounded-2xl p-4 flex items-center justify-between">
+            <div>
+                <div class="text-xs text-slate-400 font-bold">رمز الغرفة للمشاركة:</div>
+                <div id="display-room-code" class="text-3xl font-black text-amber-400 tracking-widest">----</div>
+            </div>
+            <button id="btn-copy-code" class="px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-600 text-xs font-bold text-cyan-300 active:scale-95">
+                نسخ الرمز
+            </button>
+        </div>
+
+        <!-- Center Calibration Target Guide -->
+        <div class="w-full max-w-md tactical-panel rounded-3xl p-6 text-center my-auto border-amber-400/50">
+            <div class="w-16 h-16 mx-auto mb-3 rounded-full bg-amber-500/20 border-2 border-amber-400 flex items-center justify-center animate-pulse">
+                <svg class="w-8 h-8 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                </svg>
+            </div>
+            
+            <h2 id="calib-status-title" class="text-xl font-black text-white mb-2">بانتظار دخول خويك للغرفة...</h2>
+            <p id="calib-instructions" class="text-sm text-slate-300 mb-5 leading-relaxed">
+                عط خويك رمز الغرفة عشان يدخل. أول ما يدخل، وقفوا قدام بعض ووجهوا الجوالات على بعض واضغطوا زر المعايرة!
+            </p>
+
+            <!-- Players Connection Status -->
+            <div class="grid grid-cols-2 gap-3 mb-5">
+                <div class="bg-slate-900/90 p-3 rounded-xl border border-cyan-500/40">
+                    <div class="text-[11px] text-cyan-400 font-bold">أنت</div>
+                    <div id="p1-calib-name" class="font-black text-sm truncate">---</div>
+                    <div id="p1-calib-badge" class="text-[10px] mt-1 text-amber-400">غير معاير</div>
+                </div>
+                <div class="bg-slate-900/90 p-3 rounded-xl border border-slate-700" id="p2-status-card">
+                    <div class="text-[11px] text-rose-400 font-bold">الخصم</div>
+                    <div id="p2-calib-name" class="font-black text-sm truncate text-slate-500">جاري الانتظار...</div>
+                    <div id="p2-calib-badge" class="text-[10px] mt-1 text-slate-500">---</div>
+                </div>
+            </div>
+
+            <!-- Calibrate Button -->
+            <button id="btn-calibrate" disabled class="w-full py-4 rounded-2xl font-black text-lg bg-slate-800 text-slate-500 border border-slate-700 transition shadow-lg">
+                🎯 وجه الجوال لخصمك واضغط هنا للمعايرة
+            </button>
+        </div>
+
+        <button id="btn-leave-lobby" class="text-xs text-slate-400 underline py-2">خروج من الغرفة</button>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- SCREEN 3: ACTIVE AR BATTLE HUD             -->
+    <!-- ========================================== -->
+    <div id="hud-layer" class="hidden flex-col justify-between p-4">
+        
+        <!-- TOP BAR: Health, Score & Radar -->
+        <div class="w-full flex items-start justify-between gap-2">
+            <!-- Player Health & Score -->
+            <div class="tactical-panel rounded-2xl p-3 flex-1">
+                <div class="flex justify-between items-center mb-1">
+                    <span id="hud-player-name" class="text-xs font-black text-cyan-300">أنت</span>
+                    <span class="text-xs font-black text-white"><span id="hud-hp-text">100</span> HP</span>
+                </div>
+                <!-- HP Bar -->
+                <div class="w-full h-3 bg-slate-900 rounded-full overflow-hidden border border-slate-700">
+                    <div id="hud-hp-bar" class="h-full bg-gradient-to-l from-emerald-400 to-cyan-500 transition-all duration-200" style="width: 100%;"></div>
+                </div>
+                <!-- Score Counter -->
+                <div class="flex items-center justify-between mt-2 text-xs font-bold">
+                    <span class="text-amber-400">نقاطك: <span id="hud-my-score" class="text-base font-black">0</span></span>
+                    <span class="text-rose-400">خصمك: <span id="hud-enemy-score" class="text-base font-black">0</span></span>
+                </div>
+            </div>
+
+            <!-- Tactical AR Radar / Enemy Direction Indicator -->
+            <div class="tactical-panel rounded-2xl p-2 flex flex-col items-center justify-center w-24 h-24 relative">
+                <div class="text-[9px] font-bold text-cyan-300 mb-0.5">رادار الخصم</div>
+                <div class="w-16 h-16 rounded-full border border-cyan-500/40 bg-slate-950/80 relative flex items-center justify-center">
+                    <!-- Radar Cross -->
+                    <div class="absolute w-full h-[1px] bg-cyan-500/20"></div>
+                    <div class="absolute h-full w-[1px] bg-cyan-500/20"></div>
+                    <!-- Player Center Dot -->
+                    <div class="w-2 h-2 rounded-full bg-cyan-400 z-10"></div>
+                    <!-- Rotating Enemy Blip -->
+                    <div id="radar-enemy-arrow" class="absolute inset-0 flex items-start justify-center transition-transform duration-100">
+                        <div class="w-3 h-3 -mt-1 rounded-full bg-rose-500 shadow-[0_0_8px_#ef4444]"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- CENTER: AR Dynamic Crosshair & Lock-On Indicator -->
+        <div class="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center justify-center pointer-events-none">
+            <!-- Lock-On Badge -->
+            <div id="lock-on-badge" class="hidden mb-3 px-3 py-0.5 rounded-full bg-rose-600/90 text-white text-xs font-black tracking-wide animate-bounce shadow-lg">
+                🎯 الخصم في المرمى! أطلق!
+            </div>
+
+            <!-- Main Crosshair -->
+            <div id="crosshair" class="crosshair-ring w-20 h-20 rounded-full border-2 border-cyan-400/80 flex items-center justify-center relative">
+                <!-- Center Dot -->
+                <div class="w-1.5 h-1.5 rounded-full bg-rose-500"></div>
+                <!-- Crosshair Ticks -->
+                <div class="absolute -top-2 w-0.5 h-3 bg-cyan-400"></div>
+                <div class="absolute -bottom-2 w-0.5 h-3 bg-cyan-400"></div>
+                <div class="absolute -left-2 h-0.5 w-3 bg-cyan-400"></div>
+                <div class="absolute -right-2 h-0.5 w-3 bg-cyan-400"></div>
+                
+                <!-- Hit Marker X (Flashes on successful hit) -->
+                <div id="hit-marker" class="hidden absolute inset-0 flex items-center justify-center">
+                    <div class="w-10 h-1 bg-rose-500 absolute"></div>
+                    <div class="h-10 w-1 bg-rose-500 absolute"></div>
+                </div>
+            </div>
+
+            <!-- Opponent Virtual AR Tag (Shows when aiming close to opponent) -->
+            <div id="ar-enemy-tag" class="hidden mt-4 tactical-panel px-3 py-1 rounded-lg border-rose-500/60 text-center">
+                <div id="ar-enemy-name" class="text-xs font-black text-rose-400">الخصم</div>
+                <div class="w-20 h-1.5 bg-slate-800 rounded-full overflow-hidden mt-1">
+                    <div id="ar-enemy-hp-bar" class="h-full bg-rose-500 transition-all" style="width: 100%;"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- BOTTOM CONTROLS: Recalibrate, Ammo & Big Fire Trigger -->
+        <div class="w-full flex items-end justify-between gap-3 pb-2">
+            <!-- Left Controls: Reload & Quick Recalibrate -->
+            <div class="flex flex-col gap-2 interactive">
+                <button id="btn-recalibrate-ingame" class="tactical-panel px-3 py-2 rounded-xl text-[11px] font-bold text-amber-300 border-amber-400/40 active:scale-95 flex items-center gap-1.5">
+                    <span>🧭 إعادة معايرة</span>
+                </button>
+                
+                <button id="btn-reload" class="tactical-panel px-4 py-3 rounded-2xl border-cyan-400/50 active:scale-95 flex flex-col items-center">
+                    <span class="text-xs font-black text-cyan-300">تعبئة الذخيرة</span>
+                    <div class="text-lg font-black text-white mt-0.5">
+                        <span id="hud-ammo">12</span><span class="text-xs text-slate-400">/12</span>
+                    </div>
+                </button>
+            </div>
+
+            <!-- Right Control: Giant Ergonomic Fire Trigger -->
+            <div class="interactive flex flex-col items-center">
+                <button id="btn-fire" class="fire-btn w-24 h-24 rounded-full flex flex-col items-center justify-center text-white font-black select-none">
+                    <svg class="w-9 h-9 mb-0.5" fill="currentColor" viewBox="0 0 24 24">
+                        <path d="M12 2a10 10 0 1010 10A10.011 10.011 0 0012 2zm0 18a8 8 0 118-8 8.009 8.009 0 01-8 8zm0-13a5 5 0 105 5 5.006 5.006 0 00-5-5zm0 8a3 3 0 113-3 3 3 0 01-3 3z"/>
+                    </svg>
+                    <span class="text-sm tracking-wide">إطلاق</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- SCREEN 4: ROUND OVER / VICTORY MODAL       -->
+    <!-- ========================================== -->
+    <div id="screen-gameover" class="fixed inset-0 z-40 hidden flex-col items-center justify-center p-5 bg-slate-950/85 backdrop-blur-md">
+        <div class="w-full max-w-md tactical-panel rounded-3xl p-7 text-center border-2 border-amber-400/60">
+            <div id="gameover-icon" class="text-6xl mb-3">🏆</div>
+            <h2 id="gameover-title" class="text-3xl font-black text-amber-400 mb-1">كفو! انتصرت في الجولة</h2>
+            <p id="gameover-subtitle" class="text-sm text-slate-300 mb-6">أسقطت خصمك بدقة عالية</p>
+
+            <div class="bg-slate-900/90 rounded-2xl p-4 mb-6 flex justify-around items-center border border-slate-800">
+                <div>
+                    <div class="text-xs text-slate-400">نقاطك</div>
+                    <div id="final-my-score" class="text-2xl font-black text-cyan-400">0</div>
+                </div>
+                <div class="h-8 w-[1px] bg-slate-700"></div>
+                <div>
+                    <div class="text-xs text-slate-400">نقاط الخصم</div>
+                    <div id="final-enemy-score" class="text-2xl font-black text-rose-400">0</div>
+                </div>
+            </div>
+
+            <button id="btn-rematch" class="w-full neon-btn py-4 rounded-2xl font-black text-lg text-white shadow-xl">
+                🔄 جولة جديدة (إعادة اللعب)
+            </button>
+        </div>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- FIREBASE & GAME LOGIC MODULE               -->
+    <!-- ========================================== -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc, updateDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // ------------------------------------------------------------------
+        // 1. FIREBASE INITIALIZATION (Following Mandatory Rules)
+        // ------------------------------------------------------------------
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'ar-room-battle-default';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+
+        let app, auth, db, currentUser = null;
+        let isOfflineDemo = false;
+
+        async function initFirebase() {
+            if (!firebaseConfig) {
+                isOfflineDemo = true;
+                showToast("وضع التجربة المحلي مفعل (بدون سيرفر)");
+                return;
+            }
+            try {
+                app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                onAuthStateChanged(auth, (user) => {
+                    currentUser = user;
+                });
+            } catch (err) {
+                console.error("Firebase init error:", err);
+                isOfflineDemo = true;
+                showToast("تعذر الاتصال بالسيرفر، تم تفعيل وضع التجربة");
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 2. SOUND SYNTHESIZER (Web Audio API - Zero External Files)
+        // ------------------------------------------------------------------
+        const AudioEngine = {
+            ctx: null,
+            init() {
+                if (!this.ctx) {
+                    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                    this.ctx = new AudioCtx();
+                }
+                if (this.ctx.state === 'suspended') {
+                    this.ctx.resume();
+                }
+            },
+            playGunshot() {
+                this.init();
+                const now = this.ctx.currentTime;
+                // Punchy bass thump
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(180, now);
+                osc.frequency.exponentialRampToValueAtTime(35, now + 0.18);
+                gain.gain.setValueAtTime(0.7, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.2);
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start(now);
+                osc.stop(now + 0.2);
+
+                // Crisp noise crack
+                const bufferSize = this.ctx.sampleRate * 0.15;
+                const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+                const data = buffer.getChannelData(0);
+                for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+                const noise = this.ctx.createBufferSource();
+                noise.buffer = buffer;
+                const noiseFilter = this.ctx.createBiquadFilter();
+                noiseFilter.type = 'bandpass';
+                noiseFilter.frequency.value = 1200;
+                const noiseGain = this.ctx.createGain();
+                noiseGain.gain.setValueAtTime(0.8, now);
+                noiseGain.gain.exponentialRampToValueAtTime(0.01, now + 0.15);
+                noise.connect(noiseFilter);
+                noiseFilter.connect(noiseGain);
+                noiseGain.connect(this.ctx.destination);
+                noise.start(now);
+            },
+            playEmptyClick() {
+                this.init();
+                const now = this.ctx.currentTime;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(900, now);
+                osc.frequency.exponentialRampToValueAtTime(400, now + 0.04);
+                gain.gain.setValueAtTime(0.3, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.05);
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start(now);
+                osc.stop(now + 0.05);
+            },
+            playReload() {
+                this.init();
+                const now = this.ctx.currentTime;
+                [0, 0.18].forEach((offset, idx) => {
+                    const osc = this.ctx.createOscillator();
+                    const gain = this.ctx.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(idx === 0 ? 520 : 780, now + offset);
+                    gain.gain.setValueAtTime(0.4, now + offset);
+                    gain.gain.exponentialRampToValueAtTime(0.01, now + offset + 0.08);
+                    osc.connect(gain);
+                    gain.connect(this.ctx.destination);
+                    osc.start(now + offset);
+                    osc.stop(now + offset + 0.09);
+                });
+            },
+            playHitConfirm() {
+                this.init();
+                const now = this.ctx.currentTime;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(1400, now);
+                osc.frequency.exponentialRampToValueAtTime(2200, now + 0.09);
+                gain.gain.setValueAtTime(0.5, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start(now);
+                osc.stop(now + 0.1);
+            },
+            playDamageTaken() {
+                this.init();
+                const now = this.ctx.currentTime;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(130, now);
+                osc.frequency.linearRampToValueAtTime(65, now + 0.28);
+                gain.gain.setValueAtTime(0.6, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start(now);
+                osc.stop(now + 0.3);
+            }
+        };
+
+        // ------------------------------------------------------------------
+        // 3. THREE.JS 3D TACTICAL PISTOL & MUZZLE FLASH
+        // ------------------------------------------------------------------
+        let scene, camera3D, renderer, pistolGroup, muzzleLight, muzzleMesh;
+        let recoilOffset = 0;
+        let swayTime = 0;
+
+        function init3DWeapon() {
+            const canvas = document.getElementById('weapon-canvas');
+            scene = new THREE.Scene();
+            camera3D = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera3D.position.set(0, 0, 5);
+
+            renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+            // Tactical Lighting
+            const ambient = new THREE.AmbientLight(0xffffff, 0.75);
+            scene.add(ambient);
+
+            const dirLight = new THREE.DirectionalLight(0x38bdf8, 1.4);
+            dirLight.position.set(3, 5, 4);
+            scene.add(dirLight);
+
+            const rimLight = new THREE.DirectionalLight(0xf43f5e, 0.7);
+            rimLight.position.set(-4, 2, -2);
+            scene.add(rimLight);
+
+            // Build Sci-Fi Tactical Pistol Model
+            pistolGroup = new THREE.Group();
+
+            const darkMetal = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.85, roughness: 0.25 });
+            const slideMetal = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.9, roughness: 0.2 });
+            const neonCyan = new THREE.MeshBasicMaterial({ color: 0x00f0ff });
+            const gripMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.85 });
+
+            // Upper Slide
+            const slide = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.45, 2.2), slideMetal);
+            slide.position.set(0, 0.25, -0.3);
+            pistolGroup.add(slide);
+
+            // Lower Frame / Barrel
+            const frame = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.25, 2.0), darkMetal);
+            frame.position.set(0, -0.05, -0.25);
+            pistolGroup.add(frame);
+
+            // Neon Tactical Rails (Left & Right)
+            const railL = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.06, 1.7), neonCyan);
+            railL.position.set(-0.22, 0.28, -0.3);
+            pistolGroup.add(railL);
+
+            const railR = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.06, 1.7), neonCyan);
+            railR.position.set(0.22, 0.28, -0.3);
+            pistolGroup.add(railR);
+
+            // Reflex Holographic Sight on Top
+            const sightBase = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.12, 0.45), darkMetal);
+            sightBase.position.set(0, 0.52, 0.2);
+            pistolGroup.add(sightBase);
+
+            const sightDot = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 8), new THREE.MeshBasicMaterial({ color: 0xff2a55 }));
+            sightDot.position.set(0, 0.64, 0.2);
+            pistolGroup.add(sightDot);
+
+            // Angled Grip
+            const grip = new THREE.Mesh(new THREE.BoxGeometry(0.34, 1.1, 0.52), gripMat);
+            grip.position.set(0, -0.55, 0.45);
+            grip.rotation.x = 0.28;
+            pistolGroup.add(grip);
+
+            // Muzzle Flash Mesh
+            const flashGeo = new THREE.ConeGeometry(0.45, 1.1, 8);
+            flashGeo.rotateX(-Math.PI / 2);
+            const flashMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0 });
+            muzzleMesh = new THREE.Mesh(flashGeo, flashMat);
+            muzzleMesh.position.set(0, 0.25, -1.8);
+            pistolGroup.add(muzzleMesh);
+
+            muzzleLight = new THREE.PointLight(0xf59e0b, 0, 8);
+            muzzleLight.position.set(0, 0.3, -1.8);
+            pistolGroup.add(muzzleLight);
+
+            // Position weapon at bottom-right FPS view
+            pistolGroup.position.set(0.95, -1.05, 2.3);
+            pistolGroup.rotation.y = 0.14;
+            scene.add(pistolGroup);
+
+            window.addEventListener('resize', () => {
+                camera3D.aspect = window.innerWidth / window.innerHeight;
+                camera3D.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+        }
+
+        function triggerWeaponRecoil() {
+            recoilOffset = 1.0;
+            if (muzzleMesh && muzzleLight) {
+                muzzleMesh.material.opacity = 0.95;
+                muzzleMesh.rotation.z = Math.random() * Math.PI;
+                muzzleLight.intensity = 4;
+            }
+        }
+
+        function animate3DWeapon() {
+            requestAnimationFrame(animate3DWeapon);
+            swayTime += 0.04;
+
+            if (pistolGroup) {
+                // Smooth recoil recovery
+                recoilOffset *= 0.82;
+                if (muzzleMesh && muzzleMesh.material.opacity > 0.01) {
+                    muzzleMesh.material.opacity *= 0.65;
+                    muzzleLight.intensity *= 0.65;
+                }
+
+                // Natural breathing + recoil kick
+                const swayX = Math.cos(swayTime * 0.7) * 0.03;
+                const swayY = Math.sin(swayTime) * 0.03;
+
+                pistolGroup.position.set(
+                    0.95 + swayX,
+                    -1.05 + swayY + (recoilOffset * 0.14),
+                    2.3 + (recoilOffset * 0.35)
+                );
+                pistolGroup.rotation.x = recoilOffset * 0.42;
+            }
+            if (renderer && scene && camera3D) {
+                renderer.render(scene, camera3D);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 4. CAMERA & DEVICE ORIENTATION (GYROSCOPE + TOUCH FALLBACK)
+        // ------------------------------------------------------------------
+        let currentHeading = 0; // 0 - 360 degrees
+        let currentPitch = 0;   // -90 to 90 degrees
+        let calibratedHeading = 0;
+        let isGyroActive = false;
+
+        async function startCameraAndSensors() {
+            // 1. Start Rear Camera
+            const video = document.getElementById('camera-feed');
+            const fallback = document.getElementById('fallback-arena');
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: { ideal: 'environment' } },
+                    audio: false
+                });
+                video.srcObject = stream;
+                video.style.display = 'block';
+                fallback.style.display = 'none';
+            } catch (err) {
+                console.warn("Camera unavailable, using simulated AR arena:", err);
+                video.style.display = 'none';
+                fallback.style.display = 'block';
+            }
+
+            // 2. Request iOS 13+ DeviceOrientation permission if needed
+            if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+                try {
+                    const perm = await DeviceOrientationEvent.requestPermission();
+                    if (perm === 'granted') {
+                        bindOrientationListener();
+                    }
+                } catch (e) {
+                    console.warn("Gyro permission denied:", e);
+                }
+            } else {
+                bindOrientationListener();
+            }
+
+            // 3. Touch/Mouse drag fallback so desktop or non-gyro phones can aim smoothly
+            let lastTouchX = null;
+            window.addEventListener('touchmove', (e) => {
+                if (!isGyroActive && e.touches.length === 1) {
+                    const x = e.touches[0].clientX;
+                    if (lastTouchX !== null) {
+                        const delta = (x - lastTouchX) * 0.35;
+                        currentHeading = (currentHeading - delta + 360) % 360;
+                        updateAimHUD();
+                    }
+                    lastTouchX = x;
+                }
+            }, { passive: true });
+            window.addEventListener('touchend', () => { lastTouchX = null; });
+        }
+
+        function bindOrientationListener() {
+            window.addEventListener('deviceorientation', (event) => {
+                if (event.alpha !== null) {
+                    isGyroActive = true;
+                    // webkitCompassHeading is more accurate on iOS if available
+                    const heading = event.webkitCompassHeading !== undefined 
+                        ? event.webkitCompassHeading 
+                        : (360 - event.alpha) % 360;
+                    currentHeading = heading;
+                    currentPitch = event.beta || 0;
+                    updateAimHUD();
+                }
+            }, true);
+        }
+
+        // Normalize angle difference to [-180, 180]
+        function angleDiff(a, b) {
+            let diff = (a - b + 180) % 360 - 180;
+            return diff < -180 ? diff + 360 : diff;
+        }
+
+        // ------------------------------------------------------------------
+        // 5. MULTIPLAYER STATE & ROOM SYNCHRONIZATION
+        // ------------------------------------------------------------------
+        const GameState = {
+            roomCode: null,
+            playerRole: null, // 'p1' or 'p2'
+            playerName: 'لاعب',
+            enemyName: 'الخصم',
+            hp: 100,
+            enemyHp: 100,
+            ammo: 12,
+            maxAmmo: 12,
+            score: 0,
+            enemyScore: 0,
+            isCalibrated: false,
+            enemyCalibrated: false,
+            phase: 'lobby', // 'lobby' | 'calibration' | 'battle' | 'gameover'
+            enemyHeadingOffset: 0, // Relative turn offset sent by enemy
+            lastProcessedHitId: null,
+            unsubscribeRoom: null
+        };
+
+        // Helper: Show non-blocking Toast notification
+        let toastTimer;
+        function showToast(msg) {
+            const box = document.getElementById('toast-box');
+            document.getElementById('toast-msg').textContent = msg;
+            box.classList.remove('hidden');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => box.classList.add('hidden'), 2800);
+        }
+
+        // Switch visible screen
+        function setScreen(screenName) {
+            GameState.phase = screenName;
+            document.getElementById('screen-lobby').classList.add('hidden');
+            document.getElementById('screen-calibration').classList.add('hidden');
+            document.getElementById('hud-layer').classList.add('hidden');
+            document.getElementById('screen-gameover').classList.add('hidden');
+
+            if (screenName === 'lobby') {
+                document.getElementById('screen-lobby').classList.remove('hidden');
+            } else if (screenName === 'calibration') {
+                document.getElementById('screen-calibration').classList.remove('hidden');
+                document.getElementById('screen-calibration').classList.add('flex');
+            } else if (screenName === 'battle') {
+                document.getElementById('hud-layer').classList.remove('hidden');
+                document.getElementById('hud-layer').classList.add('flex');
+            } else if (screenName === 'gameover') {
+                document.getElementById('screen-gameover').classList.remove('hidden');
+                document.getElementById('screen-gameover').classList.add('flex');
+            }
+        }
+
+        // Create a 4-digit Room
+        async function createRoom() {
+            const nameInput = document.getElementById('input-name').value.trim();
+            GameState.playerName = nameInput || 'اللاعب الأول';
+            GameState.playerRole = 'p1';
+            GameState.roomCode = Math.floor(1000 + Math.random() * 9000).toString();
+
+            AudioEngine.init();
+            await startCameraAndSensors();
+
+            document.getElementById('display-room-code').textContent = GameState.roomCode;
+            document.getElementById('p1-calib-name').textContent = GameState.playerName;
+            setScreen('calibration');
+
+            if (isOfflineDemo) {
+                // Simulate P2 joining after 2 seconds for solo testing
+                setTimeout(() => {
+                    GameState.enemyName = "بوت التدريب";
+                    GameState.enemyCalibrated = true;
+                    updateCalibrationUI(true);
+                    showToast("دخل خصم تجريبي للغرفة!");
+                }, 1500);
+                return;
+            }
+
+            if (!currentUser) return;
+            const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'ar_rooms', GameState.roomCode);
+            const initialData = {
+                status: 'waiting',
+                p1: { name: GameState.playerName, hp: 100, score: 0, calibrated: false, turnDelta: 0 },
+                p2: null,
+                lastHit: null,
+                updatedAt: Date.now()
+            };
+
+            await setDoc(roomRef, initialData);
+            subscribeToRoom(roomRef);
+        }
+
+        // Join an existing 4-digit Room
+        async function joinRoom() {
+            const nameInput = document.getElementById('input-name').value.trim();
+            const codeInput = document.getElementById('input-room-code').value.trim();
+
+            if (codeInput.length !== 4) {
+                showToast("أدخل رمز غرفة صحيح مكون من 4 أرقام");
+                return;
+            }
+
+            GameState.playerName = nameInput || 'اللاعب الثاني';
+            GameState.playerRole = 'p2';
+            GameState.roomCode = codeInput;
+
+            AudioEngine.init();
+            await startCameraAndSensors();
+
+            if (isOfflineDemo) {
+                document.getElementById('display-room-code').textContent = GameState.roomCode;
+                document.getElementById('p1-calib-name').textContent = GameState.playerName;
+                GameState.enemyName = "المضيف";
+                GameState.enemyCalibrated = true;
+                setScreen('calibration');
+                updateCalibrationUI(true);
+                return;
+            }
+
+            if (!currentUser) return;
+            const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'ar_rooms', GameState.roomCode);
+            const snap = await getDoc(roomRef);
+
+            if (!snap.exists()) {
+                showToast("الغرفة غير موجودة! تأكد من الرمز");
+                return;
+            }
+
+            await updateDoc(roomRef, {
+                status: 'calibrating',
+                p2: { name: GameState.playerName, hp: 100, score: 0, calibrated: false, turnDelta: 0 }
+            });
+
+            document.getElementById('display-room-code').textContent = GameState.roomCode;
+            document.getElementById('p1-calib-name').textContent = GameState.playerName;
+            setScreen('calibration');
+            subscribeToRoom(roomRef);
+        }
+
+        // Real-time Firestore Listener
+        function subscribeToRoom(roomRef) {
+            if (GameState.unsubscribeRoom) GameState.unsubscribeRoom();
+
+            GameState.unsubscribeRoom = onSnapshot(roomRef, (docSnap) => {
+                if (!docSnap.exists()) return;
+                const data = docSnap.data();
+
+                const meKey = GameState.playerRole;
+                const enemyKey = meKey === 'p1' ? 'p2' : 'p1';
+                const meData = data[meKey];
+                const enemyData = data[enemyKey];
+
+                // Update Enemy Presence in Calibration Screen
+                if (enemyData) {
+                    GameState.enemyName = enemyData.name;
+                    GameState.enemyCalibrated = enemyData.calibrated;
+                    GameState.enemyHeadingOffset = enemyData.turnDelta || 0;
+                    updateCalibrationUI(true);
+                }
+
+                // Start Battle once BOTH players calibrated
+                if (meData?.calibrated && enemyData?.calibrated && GameState.phase === 'calibration') {
+                    startBattlePhase();
+                }
+
+                // Sync HP & Scores during Battle
+                if (meData && enemyData && GameState.phase === 'battle') {
+                    // Check if we took damage
+                    if (meData.hp < GameState.hp) {
+                        onTakeDamage(GameState.hp - meData.hp);
+                    }
+                    GameState.hp = meData.hp;
+                    GameState.enemyHp = enemyData.hp;
+                    GameState.score = meData.score;
+                    GameState.enemyScore = enemyData.score;
+                    updateBattleStatsHUD();
+
+                    // Check Win/Loss condition
+                    if (GameState.hp <= 0) {
+                        endRound(false);
+                    } else if (GameState.enemyHp <= 0) {
+                        endRound(true);
+                    }
+                }
+
+                // Handle Rematch Reset
+                if (data.status === 'battle' && GameState.phase === 'gameover') {
+                    GameState.hp = 100;
+                    GameState.enemyHp = 100;
+                    GameState.ammo = GameState.maxAmmo;
+                    startBattlePhase();
+                }
+            }, (error) => {
+                console.error("Snapshot error:", error);
+            });
+        }
+
+        function updateCalibrationUI(enemyJoined) {
+            const title = document.getElementById('calib-status-title');
+            const instr = document.getElementById('calib-instructions');
+            const btn = document.getElementById('btn-calibrate');
+            const p2NameEl = document.getElementById('p2-calib-name');
+            const p2BadgeEl = document.getElementById('p2-calib-badge');
+
+            if (enemyJoined) {
+                title.textContent = "الخصم جاهز في الغرفة!";
+                instr.textContent = "وجه كاميرا جوالك مباشرة على صدر خويك، وخله يوجه جواله عليك، ثم اضغطوا زر المعايرة في نفس الوقت.";
+                p2NameEl.textContent = GameState.enemyName;
+                p2NameEl.classList.remove('text-slate-500');
+                p2NameEl.classList.add('text-white');
+                p2BadgeEl.textContent = GameState.enemyCalibrated ? "✅ تمت المعايرة" : "⏳ بانتظار المعايرة";
+                p2BadgeEl.className = GameState.enemyCalibrated ? "text-[10px] mt-1 text-emerald-400 font-bold" : "text-[10px] mt-1 text-amber-400";
+
+                btn.disabled = false;
+                btn.className = "w-full py-4 rounded-2xl font-black text-lg neon-btn text-white transition shadow-lg";
+            }
+        }
+
+        // Calibrate Aim Direction (Lock zero-angle when facing opponent)
+        async function calibrateAim() {
+            calibratedHeading = currentHeading;
+            GameState.isCalibrated = true;
+            AudioEngine.playHitConfirm();
+            if (navigator.vibrate) navigator.vibrate(60);
+
+            document.getElementById('p1-calib-badge').textContent = "✅ تمت المعايرة";
+            document.getElementById('p1-calib-badge').className = "text-[10px] mt-1 text-emerald-400 font-bold";
+            showToast("تم تثبيت زاوية الخصم بنجاح!");
+
+            if (isOfflineDemo) {
+                startBattlePhase();
+                return;
+            }
+
+            if (!currentUser || !GameState.roomCode) return;
+            const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'ar_rooms', GameState.roomCode);
+            const field = `${GameState.playerRole}.calibrated`;
+            await updateDoc(roomRef, { [field]: true });
+        }
+
+        // ------------------------------------------------------------------
+        // 6. BATTLE MECHANICS: AIMING, HIT DETECTION & SHOOTING
+        // ------------------------------------------------------------------
+        let headingSyncInterval = null;
+
+        function startBattlePhase() {
+            GameState.hp = 100;
+            GameState.enemyHp = 100;
+            GameState.ammo = GameState.maxAmmo;
+            document.getElementById('hud-player-name').textContent = GameState.playerName;
+            document.getElementById('ar-enemy-name').textContent = GameState.enemyName;
+            updateBattleStatsHUD();
+            setScreen('battle');
+            showToast("بدأت المعركة! صوب وأطلق!");
+
+            // Periodically sync our relative turn angle so enemy radar tracks us
+            if (!isOfflineDemo && currentUser && GameState.roomCode) {
+                clearInterval(headingSyncInterval);
+                headingSyncInterval = setInterval(async () => {
+                    if (GameState.phase !== 'battle') return;
+                    const turnDelta = angleDiff(currentHeading, calibratedHeading);
+                    const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'ar_rooms', GameState.roomCode);
+                    try {
+                        await updateDoc(roomRef, { [`${GameState.playerRole}.turnDelta`]: Math.round(turnDelta) });
+                    } catch (e) {}
+                }, 450);
+            }
+        }
+
+        // Calculate relative angle to opponent & update Crosshair + Radar
+        function getAimErrorDegrees() {
+            // Since players calibrated while facing each other, calibratedHeading points directly at opponent.
+            // If opponent moves laterally in the room, their relative bearing shifts slightly.
+            const myTurnFromCenter = angleDiff(currentHeading, calibratedHeading);
+            // Opponent's lateral shift approximation
+            const targetBearing = -(GameState.enemyHeadingOffset * 0.35);
+            return angleDiff(myTurnFromCenter, targetBearing);
+        }
+
+        function updateAimHUD() {
+            if (GameState.phase !== 'battle') return;
+
+            const aimError = getAimErrorDegrees();
+            const absError = Math.abs(aimError);
+
+            // Update Radar Blip rotation
+            const radarArrow = document.getElementById('radar-enemy-arrow');
+            if (radarArrow) {
+                radarArrow.style.transform = `rotate(${-aimError}deg)`;
+            }
+
+            // Check if opponent is inside our AR Hitbox Cone (+/- 16 degrees)
+            const isLockedOn = absError <= 16;
+            const crosshair = document.getElementById('crosshair');
+            const lockBadge = document.getElementById('lock-on-badge');
+            const enemyTag = document.getElementById('ar-enemy-tag');
+
+            if (isLockedOn) {
+                crosshair.classList.add('crosshair-locked');
+                lockBadge.classList.remove('hidden');
+                enemyTag.classList.remove('hidden');
+            } else {
+                crosshair.classList.remove('crosshair-locked');
+                lockBadge.classList.add('hidden');
+                enemyTag.classList.add('hidden');
+            }
+        }
+
+        // Shoot Trigger
+        async function fireWeapon() {
+            if (GameState.phase !== 'battle') return;
+
+            if (GameState.ammo <= 0) {
+                AudioEngine.playEmptyClick();
+                showToast("الذخيرة خلصت! اضغط تعبئة الذخيرة");
+                return;
+            }
+
+            // Consume ammo & trigger 3D recoil + audio + haptics
+            GameState.ammo--;
+            document.getElementById('hud-ammo').textContent = GameState.ammo;
+            triggerWeaponRecoil();
+            AudioEngine.playGunshot();
+            if (navigator.vibrate) navigator.vibrate(45);
+
+            // Check Hit Detection Cone (+/- 16 degrees tolerance for realistic room AR play)
+            const aimError = Math.abs(getAimErrorDegrees());
+            const isHit = aimError <= 16;
+
+            if (isHit) {
+                // Visual & Audio Hit Confirmation
+                AudioEngine.playHitConfirm();
+                const hitMarker = document.getElementById('hit-marker');
+                hitMarker.classList.remove('hidden', 'hit-marker-active');
+                void hitMarker.offsetWidth; // trigger reflow
+                hitMarker.classList.add('hit-marker-active');
+
+                const damage = 25; // 4 shots to eliminate
+                const newEnemyHp = Math.max(0, GameState.enemyHp - damage);
+                GameState.enemyHp = newEnemyHp;
+
+                if (newEnemyHp === 0) {
+                    GameState.score += 1;
+                }
+                updateBattleStatsHUD();
+
+                if (isOfflineDemo) {
+                    if (newEnemyHp === 0) endRound(true);
+                    return;
+                }
+
+                // Push Damage & Score to Firestore
+                if (currentUser && GameState.roomCode) {
+                    const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'ar_rooms', GameState.roomCode);
+                    const enemyKey = GameState.playerRole === 'p1' ? 'p2' : 'p1';
+                    const meKey = GameState.playerRole;
+
+                    const updates = {
+                        [`${enemyKey}.hp`]: newEnemyHp
+                    };
+                    if (newEnemyHp === 0) {
+                        updates[`${meKey}.score`] = GameState.score;
+                    }
+                    await updateDoc(roomRef, updates);
+                }
+            }
+        }
+
+        function reloadWeapon() {
+            if (GameState.ammo === GameState.maxAmmo) return;
+            AudioEngine.playReload();
+            if (navigator.vibrate) navigator.vibrate([30, 40, 30]);
+            GameState.ammo = GameState.maxAmmo;
+            document.getElementById('hud-ammo').textContent = GameState.ammo;
+            showToast("تمت تعبئة المخزن بالكامل!");
+        }
+
+        function onTakeDamage(amount) {
+            AudioEngine.playDamageTaken();
+            if (navigator.vibrate) navigator.vibrate([100, 50, 150]);
+            const fx = document.getElementById('screen-fx');
+            fx.classList.remove('damage-vignette');
+            void fx.offsetWidth;
+            fx.classList.add('damage-vignette');
+            showToast(`⚠️ أصابك ${GameState.enemyName}! (-${amount} HP)`);
+        }
+
+        function updateBattleStatsHUD() {
+            document.getElementById('hud-hp-text').textContent = GameState.hp;
+            const hpBar = document.getElementById('hud-hp-bar');
+            hpBar.style.width = `${GameState.hp}%`;
+            if (GameState.hp <= 30) {
+                hpBar.className = "h-full bg-rose-500 transition-all duration-200";
+            } else {
+                hpBar.className = "h-full bg-gradient-to-l from-emerald-400 to-cyan-500 transition-all duration-200";
+            }
+
+            document.getElementById('ar-enemy-hp-bar').style.width = `${GameState.enemyHp}%`;
+            document.getElementById('hud-my-score').textContent = GameState.score;
+            document.getElementById('hud-enemy-score').textContent = GameState.enemyScore;
+        }
+
+        function endRound(didWin) {
+            clearInterval(headingSyncInterval);
+            setScreen('gameover');
+            const icon = document.getElementById('gameover-icon');
+            const title = document.getElementById('gameover-title');
+            const sub = document.getElementById('gameover-subtitle');
+
+            if (didWin) {
+                icon.textContent = "🏆";
+                title.textContent = "كفو! فزت بالجولة!";
+                title.className = "text-3xl font-black text-amber-400 mb-1";
+                sub.textContent = `قضيت على ${GameState.enemyName} بنجاح`;
+            } else {
+                icon.textContent = "💀";
+                title.textContent = "تم إسقاطك!";
+                title.className = "text-3xl font-black text-rose-500 mb-1";
+                sub.textContent = `${GameState.enemyName} سبقك بالإطلاق هالمرة`;
+            }
+
+            document.getElementById('final-my-score').textContent = GameState.score;
+            document.getElementById('final-enemy-score').textContent = GameState.enemyScore;
+        }
+
+        async function requestRematch() {
+            if (isOfflineDemo) {
+                startBattlePhase();
+                return;
+            }
+            if (!currentUser || !GameState.roomCode) return;
+            const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'ar_rooms', GameState.roomCode);
+            await updateDoc(roomRef, {
+                status: 'battle',
+                'p1.hp': 100,
+                'p2.hp': 100
+            });
+        }
+
+        // ------------------------------------------------------------------
+        // 7. EVENT LISTENERS & BOOTSTRAP
+        // ------------------------------------------------------------------
+        window.onload = async () => {
+            init3DWeapon();
+            animate3DWeapon();
+            await initFirebase();
+
+            // Lobby Buttons
+            document.getElementById('btn-create-room').addEventListener('click', createRoom);
+            document.getElementById('btn-join-room').addEventListener('click', joinRoom);
+
+            // Copy Room Code
+            document.getElementById('btn-copy-code').addEventListener('click', () => {
+                const code = GameState.roomCode;
+                const tempInput = document.createElement('input');
+                tempInput.value = code;
+                document.body.appendChild(tempInput);
+                tempInput.select();
+                document.execCommand('copy');
+                document.body.removeChild(tempInput);
+                showToast(`تم نسخ رمز الغرفة: ${code}`);
+            });
+
+            // Calibration & Leave
+            document.getElementById('btn-calibrate').addEventListener('click', calibrateAim);
+            document.getElementById('btn-leave-lobby').addEventListener('click', () => {
+                if (GameState.unsubscribeRoom) GameState.unsubscribeRoom();
+                setScreen('lobby');
+            });
+
+            // Battle Controls
+            document.getElementById('btn-fire').addEventListener('click', fireWeapon);
+            document.getElementById('btn-reload').addEventListener('click', reloadWeapon);
+            document.getElementById('btn-recalibrate-ingame').addEventListener('click', () => {
+                calibratedHeading = currentHeading;
+                AudioEngine.playHitConfirm();
+                showToast("تمت إعادة معايرة الاتجاه للوسط!");
+                updateAimHUD();
+            });
+
+            // Game Over Rematch
+            document.getElementById('btn-rematch').addEventListener('click', requestRematch);
+        };
+    </script>
+</body>
+</html>
