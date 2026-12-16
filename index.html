@@ -165,9 +165,14 @@
     <div id="screen-lobby" class="fixed inset-0 z-30 flex flex-col items-center justify-center p-4 bg-slate-950/92 backdrop-blur-md overflow-y-auto">
         <div class="w-full max-w-md tactical-panel rounded-3xl p-6 text-center my-auto">
             <!-- Cloud Connection Status Badge -->
-            <div id="cloud-status-badge" class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold mb-3">
-                <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
-                <span id="cloud-status-text">جاري الاتصال بالسيرفر السحابي...</span>
+            <div class="flex flex-wrap items-center justify-center gap-2 mb-3">
+                <div id="cloud-status-badge" class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold">
+                    <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+                    <span id="cloud-status-text">غير متصل بالسحابة (وضع محلي/تدريب)</span>
+                </div>
+                <button id="btn-open-cloud-modal" type="button" class="px-3 py-1 rounded-full bg-slate-800 hover:bg-slate-700 border border-cyan-500/40 text-cyan-300 text-xs font-bold transition">
+                    ⚙️ إعداد السيرفر
+                </button>
             </div>
 
             <h1 class="text-2xl sm:text-3xl font-black text-white tracking-tight mb-1">حرب الواقع المعزز</h1>
@@ -219,8 +224,31 @@
 
             <!-- Solo Practice Mode -->
             <button id="btn-solo-mode" class="w-full py-3 rounded-2xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/50 font-black text-xs text-emerald-300 active:scale-95 transition">
-                🎯 وضع التدريب الفردي (ضد الذكاء الاصطناعي)
+                🎯 وضع التدريب الفردي (ضد الذكاء الاصطناعي - بدون نقاط جماعية)
             </button>
+        </div>
+    </div>
+
+    <!-- Cloud Firebase Realtime Database Config Modal -->
+    <div id="modal-cloud-config" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md">
+        <div class="w-full max-w-md tactical-panel rounded-3xl p-5 text-right border-cyan-400/50">
+            <div class="flex items-center justify-between mb-3">
+                <h3 class="text-base font-black text-white">إعداد Firebase Realtime Database</h3>
+                <button id="btn-close-cloud-modal" type="button" class="text-slate-400 hover:text-white text-sm font-black px-2">✕</button>
+            </div>
+            <p class="text-[11px] text-slate-300 leading-relaxed mb-3">
+                للعب الحقيقي بين جوالين عبر الإنترنت، الصق إعدادات مشروع Firebase (JSON أو القيم الأساسية) ثم اضغط حفظ. إذا تركته فارغاً سيبقى التطبيق في الوضع المحلي/التدريب الفردي بدون نقاط جماعية وهمية.
+            </p>
+            <textarea id="input-firebase-config" rows="6" dir="ltr" placeholder='{"apiKey":"...","authDomain":"...","databaseURL":"https://...firebaseio.com","projectId":"..."}'
+                class="w-full bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-xl p-3 text-xs text-cyan-200 font-mono outline-none mb-3"></textarea>
+            <div class="flex gap-2">
+                <button id="btn-save-cloud-config" type="button" class="flex-1 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs transition">
+                    حفظ والاتصال
+                </button>
+                <button id="btn-clear-cloud-config" type="button" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-rose-300 border border-rose-500/30 font-bold text-xs transition">
+                    مسح (محلي)
+                </button>
+            </div>
         </div>
     </div>
 
@@ -429,27 +457,80 @@
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
         import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, setDoc, getDoc, updateDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getDatabase, ref, set, get, update, onValue, off } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-database.js";
 
         // ------------------------------------------------------------------
-        // 1. REAL CLOUD MULTIPLAYER USING FIREBASE FIRESTORE
+        // 1. REAL CLOUD MULTIPLAYER USING FIREBASE REALTIME DATABASE
         // ------------------------------------------------------------------
         const appId = typeof __app_id !== 'undefined' ? __app_id : 'ar-tactical-battle-pro';
-        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const envFirebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const STORAGE_CONFIG_KEY = 'ar_tactical_rtdb_config_v1';
 
-        let db = null;
+        let rtdb = null;
         let auth = null;
         let currentUser = null;
         let isCloudConnected = false;
 
-        async function bootstrapFirebase() {
+        function getSavedFirebaseConfig() {
+            if (envFirebaseConfig) return envFirebaseConfig;
+            try {
+                const raw = localStorage.getItem(STORAGE_CONFIG_KEY);
+                return raw ? JSON.parse(raw) : null;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        function setConnectionBadge(connected, labelText) {
             const badge = document.getElementById('cloud-status-badge');
             const badgeText = document.getElementById('cloud-status-text');
+            const hudPill = document.getElementById('hud-connection-pill');
 
-            if (!firebaseConfig) {
-                badgeText.textContent = "⚠️ وضع عدم الاتصال (لا يوجد إعداد سحابي)";
+            if (connected) {
+                badge.className = "inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-xs font-bold";
+                badge.querySelector('span').className = "w-2 h-2 rounded-full bg-emerald-400";
+                badgeText.textContent = labelText || "متصل بالسحابة (Realtime DB)";
+                if (hudPill && State.mode === 'multiplayer') hudPill.textContent = "🟢 متصل بالسحابة (Realtime DB)";
+            } else {
+                badge.className = "inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold";
+                badge.querySelector('span').className = "w-2 h-2 rounded-full bg-amber-400";
+                badgeText.textContent = labelText || "غير متصل بالسحابة (وضع محلي/تدريب)";
+                if (hudPill && State.mode === 'multiplayer') hudPill.textContent = "🟡 غير متصل بالسحابة (محلي)";
+            }
+        }
+
+        async function bootstrapFirebase() {
+            const cfg = getSavedFirebaseConfig();
+            if (!cfg || !cfg.apiKey) {
+                isCloudConnected = false;
+                setConnectionBadge(false, "غير متصل بالسحابة (وضع محلي/تدريب)");
                 return;
             }
+
+            try {
+                const app = initializeApp(cfg, 'ar-tactical-rtdb-app-' + Date.now());
+                auth = getAuth(app);
+                rtdb = getDatabase(app, cfg.databaseURL);
+
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                currentUser = auth.currentUser;
+                isCloudConnected = Boolean(currentUser && rtdb);
+                setConnectionBadge(isCloudConnected, isCloudConnected ? "متصل بالسحابة (Realtime DB)" : "غير متصل بالسحابة");
+            } catch (err) {
+                console.error("Firebase RTDB Connection Error:", err);
+                isCloudConnected = false;
+                setConnectionBadge(false, "تعذر الاتصال بالسحابة (وضع محلي)");
+            }
+        }
+
+        function getRoomDbPath(roomCode) {
+            return `artifacts/${appId}/public/data/ar_battles/${roomCode}`;
+        }
 
             try {
                 const app = initializeApp(firebaseConfig);
@@ -970,22 +1051,7 @@
             document.getElementById('screen-room-lobby').classList.add('hidden');
             document.getElementById('battle-hud').classList.add('hidden');
             document.getElementById('screen-gameover').classList.add('hidden');
-
-            if (screenName === 'lobby') {
-                document.getElementById('screen-lobby').classList.remove('hidden');
-            } else if (screenName === 'room_lobby') {
-                document.getElementById('screen-room-lobby').classList.remove('hidden');
-                document.getElementById('screen-room-lobby').classList.add('flex');
-            } else if (screenName === 'battle') {
-                document.getElementById('battle-hud').classList.remove('hidden');
-                document.getElementById('battle-hud').classList.add('flex');
-            } else if (screenName === 'gameover') {
-                document.getElementById('screen-gameover').classList.remove('hidden');
-                document.getElementById('screen-gameover').classList.add('flex');
-            }
-        }
-
-        // Player 1: Create Room in Firebase
+        // Player 1: Create Room in Firebase Realtime Database (or local fallback if offline)
         async function createRoom() {
             const inputName = document.getElementById('input-player-name').value.trim();
             State.myName = inputName || 'المضيف';
@@ -995,13 +1061,7 @@
 
             await activateHardwareSensorsAndCamera();
 
-            if (!isCloudConnected || !db) {
-                showToast("⚠️ جاري الاتصال بالسيرفر، حاول مرة أخرى بعد ثانية");
-                return;
-            }
-
-            const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'ar_battles', State.roomCode);
-            await setDoc(roomRef, {
+            const initialRoomData = {
                 status: 'waiting',
                 hostName: State.myName,
                 hostHealth: 100,
@@ -1018,15 +1078,33 @@
                 guestReady: false,
                 guestHitTimestamp: 0,
                 createdAt: Date.now()
-            });
+            };
 
+            if (isCloudConnected && rtdb) {
+                try {
+                    const roomRef = ref(rtdb, getRoomDbPath(State.roomCode));
+                    await set(roomRef, initialRoomData);
+                    document.getElementById('lobby-room-code').textContent = State.roomCode;
+                    document.getElementById('card-me-name').textContent = State.myName;
+                    setScreen('room_lobby');
+                    subscribeToRoom(roomRef);
+                    return;
+                } catch (e) {
+                    console.error("Create room RTDB error:", e);
+                }
+            }
+
+            // Honest local/offline state (no fake multiplayer points)
+            setConnectionBadge(false, "غير متصل بالسحابة (غرفة محلية فقط)");
             document.getElementById('lobby-room-code').textContent = State.roomCode;
             document.getElementById('card-me-name').textContent = State.myName;
+            document.getElementById('room-players-badge').textContent = "🟡 وضع محلي غير متصل بالسحابة - اللاعبين: 1/2";
+            document.getElementById('lobby-status-heading').textContent = "غرفة محلية (غير متصلة بالسحابة)";
+            document.getElementById('lobby-status-sub').textContent = "أضف إعداد Firebase من زر (إعداد السيرفر) لربط جوال أخوك أونلاين، أو استخدم وضع التدريب الفردي.";
             setScreen('room_lobby');
-            subscribeToRoom(roomRef);
         }
 
-        // Player 2: Join Room in Firebase
+        // Player 2: Join Room in Firebase Realtime Database
         async function joinRoom() {
             const inputName = document.getElementById('input-player-name').value.trim();
             const code = document.getElementById('input-room-code').value.trim();
@@ -1043,20 +1121,20 @@
 
             await activateHardwareSensorsAndCamera();
 
-            if (!isCloudConnected || !db) {
-                showToast("⚠️ جاري الاتصال بالسيرفر، حاول مرة أخرى");
+            if (!isCloudConnected || !rtdb) {
+                showToast("⚠️ غير متصل بالسحابة! أضف إعداد Firebase أولاً أو جرب التدريب الفردي");
                 return;
             }
 
-            const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'ar_battles', State.roomCode);
-            const snap = await getDoc(roomRef);
+            const roomRef = ref(rtdb, getRoomDbPath(State.roomCode));
+            const snap = await get(roomRef);
 
             if (!snap.exists()) {
                 showToast("❌ رمز الغرفة غير صحيح أو غير موجود!");
                 return;
             }
 
-            await updateDoc(roomRef, {
+            await update(roomRef, {
                 status: 'calibrating',
                 guestName: State.myName,
                 guestHealth: 100,
@@ -1070,13 +1148,16 @@
             subscribeToRoom(roomRef);
         }
 
-        // Real-time Firestore Room Listener
+        // Real-time RTDB Room Listener
         function subscribeToRoom(roomRef) {
-            if (State.unsubscribe) State.unsubscribe();
+            if (State.unsubscribe) {
+                State.unsubscribe();
+                State.unsubscribe = null;
+            }
 
-            State.unsubscribe = onSnapshot(roomRef, (snap) => {
+            const handleValue = (snap) => {
                 if (!snap.exists()) return;
-                const data = snap.data();
+                const data = snap.val();
 
                 const isHost = State.role === 'host';
                 const enemyName = isHost ? data.guestName : data.hostName;
@@ -1091,10 +1172,9 @@
                 State.enemyHeading = isHost ? (data.guestHeading || 0) : (data.hostHeading || 0);
                 State.enemyCalibratedOffset = isHost ? (data.guestCalibrated || 0) : (data.hostCalibrated || 0);
 
-                // Update Room Lobby UI when opponent joins
                 if (enemyName) {
                     State.enemyName = enemyName;
-                    document.getElementById('room-players-badge').textContent = "🟢 متصل بالسيرفر السحابي - اللاعبين: 2/2";
+                    document.getElementById('room-players-badge').textContent = "🟢 متصل بالسحابة (Realtime DB) - اللاعبين: 2/2";
                     document.getElementById('lobby-status-heading').textContent = `دخل ${enemyName} للغرفة!`;
                     document.getElementById('lobby-status-sub').textContent = "وجهوا كاميرات الجوال على بعض واضغطوا زر معايرة الاتجاه وبدء المعركة!";
                     document.getElementById('card-enemy-name').textContent = enemyName;
@@ -1107,13 +1187,11 @@
                     readyBtn.className = "w-full py-4 rounded-2xl font-black text-base bg-gradient-to-l from-sky-500 to-blue-600 border border-sky-300 text-white shadow-lg active:scale-95 transition";
                 }
 
-                // Launch Active Battle once both players calibrate and press Ready
                 if (myReady && enemyReady && State.phase === 'room_lobby') {
                     State.lastKnownMyHitTs = myHitTs || 0;
                     enterActiveBattle();
                 }
 
-                // Live Battle Synchronization
                 if (State.phase === 'battle') {
                     if (myHitTs && myHitTs > State.lastKnownMyHitTs) {
                         State.lastKnownMyHitTs = myHitTs;
@@ -1133,14 +1211,18 @@
                     }
                 }
 
-                // Handle Rematch Sync
                 if (data.status === 'rematch' && State.phase === 'gameover') {
                     State.lastKnownMyHitTs = myHitTs || 0;
                     enterActiveBattle();
                 }
-            }, (err) => {
-                console.error("Firestore Snapshot Error:", err);
+            };
+
+            onValue(roomRef, handleValue, (err) => {
+                console.error("RTDB Listener Error:", err);
+                setConnectionBadge(false, "انقطع الاتصال بالسحابة");
             });
+
+            State.unsubscribe = () => off(roomRef, 'value', handleValue);
         }
 
         async function confirmCalibrationReady() {
@@ -1151,17 +1233,17 @@
             document.getElementById('card-me-ready').textContent = "✅ تم التثبيت";
             document.getElementById('card-me-ready').className = "text-[11px] text-emerald-400 mt-1 font-bold";
 
-            if (!isCloudConnected || !db || !State.roomCode) return;
-            const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'ar_battles', State.roomCode);
+            if (!isCloudConnected || !rtdb || !State.roomCode) return;
+            const roomRef = ref(rtdb, getRoomDbPath(State.roomCode));
             const prefix = State.role === 'host' ? 'host' : 'guest';
-            await updateDoc(roomRef, {
+            await update(roomRef, {
                 [`${prefix}Ready`]: true,
                 [`${prefix}Calibrated`]: calibratedOffset,
                 [`${prefix}Heading`]: currentHeading
             });
         }
 
-        // Start Solo Practice Mode
+        // Start Solo Practice Mode (Never awards fake multiplayer points)
         async function startSoloPractice() {
             const inputName = document.getElementById('input-player-name').value.trim();
             State.myName = inputName || 'المقاتل';
@@ -1170,9 +1252,9 @@
 
             await activateHardwareSensorsAndCamera();
             calibratedOffset = currentHeading;
-            document.getElementById('hud-connection-pill').textContent = "🎯 وضع التدريب الفردي (AI)";
+            document.getElementById('hud-connection-pill').textContent = "🎯 وضع التدريب الفردي (بدون نقاط جماعية)";
             enterActiveBattle();
-            showToast("وجه الكاميرا على أي شخص في الغرفة ثم اضغط إطلاق!");
+            showToast("وجه الكاميرا على شخص في الغرفة ثم اضغط إطلاق!");
         }
 
         function enterActiveBattle() {
@@ -1185,15 +1267,14 @@
             updateBattleHUD();
             setScreen('battle');
 
-            // Sync live compass heading to Firebase every 350ms for live Radar tracking
-            if (State.mode === 'multiplayer' && isCloudConnected && db && State.roomCode) {
+            if (State.mode === 'multiplayer' && isCloudConnected && rtdb && State.roomCode) {
                 clearInterval(State.headingSyncInterval);
                 State.headingSyncInterval = setInterval(async () => {
                     if (State.phase !== 'battle') return;
-                    const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'ar_battles', State.roomCode);
+                    const roomRef = ref(rtdb, getRoomDbPath(State.roomCode));
                     const field = State.role === 'host' ? 'hostHeading' : 'guestHeading';
                     try {
-                        await updateDoc(roomRef, { [field]: currentHeading });
+                        await update(roomRef, { [field]: currentHeading });
                     } catch (e) {}
                 }, 350);
             }
@@ -1252,19 +1333,20 @@
             const updatedEnemyHp = Math.max(0, State.enemyHp - damage);
             State.enemyHp = updatedEnemyHp;
 
-            if (updatedEnemyHp === 0) {
+            // Only award multiplayer score when connected to cloud multiplayer
+            if (updatedEnemyHp === 0 && State.mode === 'multiplayer' && isCloudConnected) {
                 State.myScore += 1;
             }
             updateBattleHUD();
 
-            if (State.mode === 'solo') {
+            if (State.mode === 'solo' || !isCloudConnected) {
                 if (updatedEnemyHp === 0) triggerGameOverModal(true);
                 return;
             }
 
-            // Sync opponent's reduced health & hit timestamp immediately in Firebase
-            if (isCloudConnected && db && State.roomCode) {
-                const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'ar_battles', State.roomCode);
+            // Sync opponent's reduced health & hit timestamp immediately in RTDB
+            if (isCloudConnected && rtdb && State.roomCode) {
+                const roomRef = ref(rtdb, getRoomDbPath(State.roomCode));
                 const enemyPrefix = State.role === 'host' ? 'guest' : 'host';
                 const myPrefix = State.role === 'host' ? 'host' : 'guest';
 
@@ -1276,7 +1358,7 @@
                     updates[`${myPrefix}Score`] = State.myScore;
                     updates.status = 'finished';
                 }
-                await updateDoc(roomRef, updates);
+                await update(roomRef, updates);
             }
         }
 
@@ -1322,13 +1404,13 @@
         }
 
         async function requestRematch() {
-            if (State.mode === 'solo') {
+            if (State.mode === 'solo' || !isCloudConnected) {
                 enterActiveBattle();
                 return;
             }
-            if (!isCloudConnected || !db || !State.roomCode) return;
-            const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'ar_battles', State.roomCode);
-            await updateDoc(roomRef, {
+            if (!isCloudConnected || !rtdb || !State.roomCode) return;
+            const roomRef = ref(rtdb, getRoomDbPath(State.roomCode));
+            await update(roomRef, {
                 status: 'rematch',
                 hostHealth: 100,
                 guestHealth: 100
@@ -1344,6 +1426,49 @@
             loadAIPersonDetector();
             detectPersonsLoop();
             await bootstrapFirebase();
+
+            // Cloud Config Modal Controls
+            const cloudModal = document.getElementById('modal-cloud-config');
+            const configTextarea = document.getElementById('input-firebase-config');
+
+            document.getElementById('btn-open-cloud-modal').addEventListener('click', () => {
+                const saved = getSavedFirebaseConfig();
+                if (saved) configTextarea.value = JSON.stringify(saved, null, 2);
+                cloudModal.classList.remove('hidden');
+                cloudModal.classList.add('flex');
+            });
+
+            document.getElementById('btn-close-cloud-modal').addEventListener('click', () => {
+                cloudModal.classList.add('hidden');
+                cloudModal.classList.remove('flex');
+            });
+
+            document.getElementById('btn-save-cloud-config').addEventListener('click', async () => {
+                const raw = configTextarea.value.trim();
+                if (!raw) {
+                    showToast("⚠️ الصق إعداد Firebase أولاً أو اضغط مسح");
+                    return;
+                }
+                try {
+                    const parsed = JSON.parse(raw);
+                    localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(parsed));
+                    cloudModal.classList.add('hidden');
+                    cloudModal.classList.remove('flex');
+                    showToast("⏳ جاري الاتصال بـ Firebase Realtime Database...");
+                    await bootstrapFirebase();
+                } catch (e) {
+                    showToast("❌ صيغة JSON غير صحيحة، تحقق من الأقواس والفواصل");
+                }
+            });
+
+            document.getElementById('btn-clear-cloud-config').addEventListener('click', async () => {
+                localStorage.removeItem(STORAGE_CONFIG_KEY);
+                configTextarea.value = '';
+                cloudModal.classList.add('hidden');
+                cloudModal.classList.remove('flex');
+                await bootstrapFirebase();
+                showToast("تم التبديل للوضع المحلي/التدريب");
+            });
 
             // Hardware activation button (Explicit user gesture for iOS Safari)
             document.getElementById('btn-activate-hardware').addEventListener('click', activateHardwareSensorsAndCamera);
@@ -1378,10 +1503,10 @@
                 AudioEngine.playHitmarker();
                 updateRadarUI();
                 showToast("🧭 تمت معايرة اتجاه الخصم بنجاح!");
-                if (State.mode === 'multiplayer' && isCloudConnected && db && State.roomCode) {
-                    const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'ar_battles', State.roomCode);
+                if (State.mode === 'multiplayer' && isCloudConnected && rtdb && State.roomCode) {
+                    const roomRef = ref(rtdb, getRoomDbPath(State.roomCode));
                     const field = State.role === 'host' ? 'hostCalibrated' : 'guestCalibrated';
-                    await updateDoc(roomRef, { [field]: calibratedOffset });
+                    await update(roomRef, { [field]: calibratedOffset });
                 }
             });
 
